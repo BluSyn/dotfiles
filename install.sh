@@ -185,6 +185,34 @@ install_user_clis() {
   if ! command -v cursor-agent &> /dev/null; then
     run_installer https://cursor.com/install bash || return 1
   fi
+
+  # Antigravity CLI (agy) installs to ~/.local/bin. The bootstrapper then runs
+  # `agy install`, which appends a machine-specific PATH line into shell profiles.
+  # Those profiles are symlinks into this repo and already include ~/.local/bin.
+  if ! command -v agy &> /dev/null; then
+    run_installer https://antigravity.google/cli/install.sh bash || return 1
+  fi
+  strip_antigravity_shell_edits
+}
+
+# `agy install` appends this block into any shell profile it finds. Drop it from
+# the profiles this repo owns so a re-install does not hardcode $HOME.
+strip_antigravity_shell_edits() {
+  local f tmp
+  for f in \
+    "${DOTFILES}/bash/bashrc" \
+    "${DOTFILES}/bash/profile" \
+    "${DOTFILES}/fish/config.fish"
+  do
+    [[ -f $f ]] || continue
+    grep -q 'Added by Antigravity CLI installer' "$f" || continue
+    tmp=$(mktemp) || return 1
+    awk '
+      /^# Added by Antigravity CLI installer[[:space:]]*$/ { skip = 1; next }
+      skip && /PATH/ { skip = 0; next }
+      { skip = 0; print }
+    ' "$f" > "$tmp" && mv "$tmp" "$f"
+  done
 }
 
 install_packages() {
@@ -226,6 +254,40 @@ backup_and_link() {
   link "$1" "$dst"
 }
 
+# agy rewrites settings.json in place, so this is a copy (or a merge into an
+# existing file) rather than a symlink. always-proceed is re-applied on each run.
+install_antigravity_settings() {
+  local dir="${HOME}/.gemini/antigravity-cli"
+  local dst="${dir}/settings.json"
+  local src="${DOTFILES}/antigravity/settings.json"
+  local tmp
+
+  mkdir -p "$dir"
+  if [[ ! -e $dst || -L $dst ]]; then
+    rm -f "$dst"
+    cp "$src" "$dst"
+    chmod 600 "$dst"
+    return 0
+  fi
+
+  if ! command -v jq &> /dev/null; then
+    echo "jq not found; left ${dst} unchanged" >&2
+    return 0
+  fi
+
+  tmp=$(mktemp) || return 1
+  if jq --slurpfile defaults "$src" \
+    '.toolPermission = $defaults[0].toolPermission | .artifactReviewPolicy = $defaults[0].artifactReviewPolicy' \
+    "$dst" > "$tmp"; then
+    mv "$tmp" "$dst"
+    chmod 600 "$dst"
+  else
+    rm -f "$tmp"
+    echo "antigravity settings.json is not valid JSON; left it unchanged" >&2
+    return 1
+  fi
+}
+
 install_configs() {
   local cfg="${XDG_CONFIG_HOME:-${HOME}/.config}"
 
@@ -240,6 +302,7 @@ install_configs() {
   link wezterm                "${cfg}/wezterm"
   link starship/starship.toml "${cfg}/starship.toml"
   link herdr/config.toml      "${cfg}/herdr/config.toml"
+  install_antigravity_settings
   # Link config files only so htop/fish can keep untracked state in their dirs.
   link htop/htoprc            "${cfg}/htop/htoprc"
   link fish/config.fish       "${cfg}/fish/config.fish"

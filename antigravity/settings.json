@@ -1,0 +1,5 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/settings.json",
+  "toolPermission": "always-proceed",
+  "artifactReviewPolicy": "always-proceed"
+}
