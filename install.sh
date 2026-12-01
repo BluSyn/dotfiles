@@ -9,7 +9,7 @@ SHARED_PKGS=(git openssl wget curl unzip ripgrep fzf fish tmux tmuxp bat htop jq
 BREW_PKGS=(eza fd mtr node starship rustup tree-sitter-cli nvim herdr opencode)
 BREW_CASKS=(nikitabobko/tap/aerospace wezterm alacritty)
 PACMAN_PKGS=(eza fd gcc nodejs npm starship rustup tree-sitter-cli neovim iputils iproute2 bind traceroute mtr openbsd-netcat whois lsof)
-APT_PKGS=(build-essential fd-find xz-utils neovim iputils-ping iproute2 bind9-dnsutils bind9-host traceroute mtr-tiny netcat-openbsd whois lsof)
+APT_PKGS=(build-essential fd-find xz-utils iputils-ping iproute2 bind9-dnsutils bind9-host traceroute mtr-tiny netcat-openbsd whois lsof)
 
 CONFIGS_ONLY=0
 FORCE_FONTS=0
@@ -112,6 +112,59 @@ install_arch_packages() {
   as_root pacman -Syu --needed "${pkgs[@]}"
 }
 
+# Debian/Ubuntu apt ships an outdated Neovim (0.7-0.10), while our config requires
+# Neovim >= 0.12 (vim.lsp.config, nvim-treesitter main). Install the latest official
+# GitHub release tarball and symlink it into bin_dir so it overrides /usr/bin/nvim.
+install_neovim_linux() {
+  local bin_dir=$1 arch latest_url latest current install_dir tmp status=0
+  case "$(uname -m)" in
+    x86_64|amd64)  arch=x86_64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *)
+      echo "Unsupported arch for Neovim release: $(uname -m)" >&2
+      return 0
+      ;;
+  esac
+
+  latest_url=$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' \
+    https://github.com/neovim/neovim/releases/latest) || return 1
+  latest=${latest_url##*/}
+
+  if command -v nvim &> /dev/null; then
+    current=$(nvim --version 2> /dev/null | head -n 1 || true)
+    if [[ $current == "NVIM ${latest}" ]]; then
+      return 0
+    fi
+  fi
+
+  tmp=$(mktemp -d) || return 1
+  if curl --proto '=https' --tlsv1.2 -fsSL \
+    "https://github.com/neovim/neovim/releases/download/${latest}/nvim-linux-${arch}.tar.gz" \
+    -o "${tmp}/nvim.tar.gz" \
+    && tar --no-same-owner -xzf "${tmp}/nvim.tar.gz" -C "$tmp"
+  then
+    if [[ $bin_dir == /usr/local/bin ]]; then
+      install_dir=/opt/nvim
+      as_root mkdir -p /opt \
+        && as_root rm -rf "$install_dir" \
+        && as_root mv "${tmp}/nvim-linux-${arch}" "$install_dir" \
+        && as_root ln -sfn "${install_dir}/bin/nvim" "${bin_dir}/nvim" \
+        || status=$?
+    else
+      install_dir="${HOME}/.local/opt/nvim"
+      mkdir -p "${HOME}/.local/opt" \
+        && rm -rf "$install_dir" \
+        && mv "${tmp}/nvim-linux-${arch}" "$install_dir" \
+        && ln -sfn "${install_dir}/bin/nvim" "${bin_dir}/nvim" \
+        || status=$?
+    fi
+  else
+    status=1
+  fi
+  rm -rf "$tmp"
+  return "$status"
+}
+
 # nvim-treesitter (main branch) requires tree-sitter-cli >= 0.26.1, which is missing or
 # too old in Debian/Ubuntu apt repos. Install the prebuilt Linux release binary directly.
 install_tree_sitter_cli() {
@@ -144,8 +197,8 @@ install_tree_sitter_cli() {
   return "$status"
 }
 
-# Debian/Ubuntu package names differ (neovim, batcat, fdfind, xz-utils for Nerd Font), and newer
-# tools (eza, rustup, starship, herdr, tree-sitter-cli) may be missing or too old in apt. Also
+# Debian/Ubuntu package names differ (batcat, fdfind, xz-utils for Nerd Font), and newer tools
+# (neovim, eza, rustup, starship, herdr, tree-sitter-cli) may be missing or too old in apt. Also
 # tolerates containers like node:22-trixie running as a non-root user without sudo.
 install_apt_packages() {
   if ! command -v apt-get &> /dev/null; then
@@ -188,6 +241,8 @@ install_apt_packages() {
       fi
     fi
   done
+
+  install_neovim_linux "$bin_dir" || return 1
 
   if ! command -v tree-sitter &> /dev/null; then
     install_tree_sitter_cli "$bin_dir" || return 1
