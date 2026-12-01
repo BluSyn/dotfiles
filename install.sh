@@ -6,10 +6,10 @@
 DOTFILES="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 SHARED_PKGS=(git openssl wget curl unzip ripgrep fzf fish tmux tmuxp bat htop jq)
-BREW_PKGS=(eza starship rustup nvim herdr opencode)
+BREW_PKGS=(eza fd mtr node starship rustup tree-sitter-cli nvim herdr opencode)
 BREW_CASKS=(nikitabobko/tap/aerospace wezterm alacritty)
-PACMAN_PKGS=(eza starship rustup neovim)
-APT_PKGS=(xz-utils neovim)
+PACMAN_PKGS=(eza fd gcc nodejs npm starship rustup tree-sitter-cli neovim iputils iproute2 bind traceroute mtr openbsd-netcat whois lsof)
+APT_PKGS=(build-essential fd-find xz-utils neovim iputils-ping iproute2 bind9-dnsutils bind9-host traceroute mtr-tiny netcat-openbsd whois lsof)
 
 CONFIGS_ONLY=0
 FORCE_FONTS=0
@@ -112,9 +112,41 @@ install_arch_packages() {
   as_root pacman -Syu --needed "${pkgs[@]}"
 }
 
-# Debian/Ubuntu package names differ (neovim, batcat, xz-utils for Nerd Font), and newer tools
-# (eza, rustup, starship, herdr) may not be in apt on older releases. Also tolerates containers like
-# node:22-trixie running as a non-root user without sudo.
+# nvim-treesitter (main branch) requires tree-sitter-cli >= 0.26.1, which is missing or
+# too old in Debian/Ubuntu apt repos. Install the prebuilt Linux release binary directly.
+install_tree_sitter_cli() {
+  local bin_dir=$1 arch tmp dst status=0
+  case "$(uname -m)" in
+    x86_64|amd64)  arch=x64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    armv7l|armhf)  arch=arm ;;
+    *)
+      echo "Unsupported arch for tree-sitter-cli: $(uname -m)" >&2
+      return 0
+      ;;
+  esac
+  tmp=$(mktemp) || return 1
+  if curl --proto '=https' --tlsv1.2 -fsSL \
+    "https://github.com/tree-sitter/tree-sitter/releases/latest/download/tree-sitter-linux-${arch}.gz" \
+    -o "${tmp}.gz" \
+    && gzip -dc "${tmp}.gz" > "$tmp"
+  then
+    dst="${bin_dir}/tree-sitter"
+    if [[ -w $bin_dir ]]; then
+      install -m 755 "$tmp" "$dst" || status=$?
+    else
+      as_root install -m 755 "$tmp" "$dst" || status=$?
+    fi
+  else
+    status=1
+  fi
+  rm -f "$tmp" "${tmp}.gz"
+  return "$status"
+}
+
+# Debian/Ubuntu package names differ (neovim, batcat, fdfind, xz-utils for Nerd Font), and newer
+# tools (eza, rustup, starship, herdr, tree-sitter-cli) may be missing or too old in apt. Also
+# tolerates containers like node:22-trixie running as a non-root user without sudo.
 install_apt_packages() {
   if ! command -v apt-get &> /dev/null; then
     echo "" >&2
@@ -127,6 +159,9 @@ install_apt_packages() {
 
   if have_root || find_sudo &> /dev/null; then
     as_root apt-get update || return 1
+    if ! command -v node &> /dev/null || ! command -v npm &> /dev/null; then
+      pkgs+=(nodejs npm)
+    fi
     for pkg in eza rustup starship herdr; do
       if apt-cache show "$pkg" &> /dev/null; then
         pkgs+=("$pkg")
@@ -140,13 +175,22 @@ install_apt_packages() {
     echo "No root access and sudo is not installed. Skipping apt packages."
   fi
 
-  # Debian/Ubuntu ship bat as batcat; fish/config.fish expects `bat`.
-  if ! command -v bat &> /dev/null && command -v batcat &> /dev/null; then
-    if [[ -w $bin_dir ]]; then
-      ln -sfn "$(command -v batcat)" "${bin_dir}/bat"
-    else
-      as_root ln -sfn "$(command -v batcat)" "${bin_dir}/bat"
+  # Debian/Ubuntu ship bat as batcat and fd as fdfind; configs/nvim expect `bat` and `fd`.
+  local entry target alias_name
+  for entry in batcat:bat fdfind:fd; do
+    target=${entry%%:*}
+    alias_name=${entry#*:}
+    if ! command -v "$alias_name" &> /dev/null && command -v "$target" &> /dev/null; then
+      if [[ -w $bin_dir ]]; then
+        ln -sfn "$(command -v "$target")" "${bin_dir}/${alias_name}"
+      else
+        as_root ln -sfn "$(command -v "$target")" "${bin_dir}/${alias_name}"
+      fi
     fi
+  done
+
+  if ! command -v tree-sitter &> /dev/null; then
+    install_tree_sitter_cli "$bin_dir" || return 1
   fi
 
   if ! command -v starship &> /dev/null; then
